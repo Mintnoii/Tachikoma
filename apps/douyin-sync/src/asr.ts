@@ -100,7 +100,12 @@ export function buildAsrPromptFromYaml(
   yamlContent: string,
   maxTerms = 64
 ): string {
-  const [err, parsed] = tryit((): unknown => YAML.parse(yamlContent))();
+  const [err, parsed] = tryit((): unknown => {
+    const text = String(yamlContent);
+    const docs = YAML.parseAllDocuments(text);
+    const validDoc = docs.find((d) => d.contents && d.errors.length === 0) || docs[0];
+    return validDoc ? validDoc.toJSON() : YAML.parse(text);
+  })();
   if (err || typeof parsed !== "object" || parsed === null) {
     return "";
   }

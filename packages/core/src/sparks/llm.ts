@@ -248,7 +248,7 @@ function resolveLLMConfig(options?: SparkLLMOptions) {
 
   const apiKey = options?.apiKey || process.env.MAGPIE_API_KEY || "magpie";
   const model =
-    options?.model || process.env.MAGPIE_MODEL || "auto/gemini-3.8-flash";
+    options?.model || process.env.TACHIKOMA_MODEL || process.env.MAGPIE_MODEL || "auto/gemini-3.8-flash";
   const timeoutMs =
     options?.timeoutMs ?? (Number(process.env.MAGPIE_TIMEOUT_MS) || 15000);
   const activeFetcher: typeof fetch =

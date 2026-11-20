@@ -60,6 +60,8 @@ pnpm build
 | `TACHIKOMA_SPARKS_DB` | Sparks 灵感数据库路径 | `<root>/.sparks/sparks.db` |
 | `TACHIKOMA_SYNC_WINDOW_START` | 夜间调度窗口开始小时 | `2`（凌晨 02:00） |
 | `TACHIKOMA_SYNC_WINDOW_END` | 夜间调度窗口结束小时 | `8`（上午 08:00） |
+| `TACHIKOMA_MODEL` | 文本/灵感提纯首选模型（缺失则回退 `MAGPIE_MODEL`） | `agnes/agnes-3.0-flash` (用户环境变量指定) |
+| `TACHIKOMA_VISION_MODEL` | 视觉多模态/OCR 模型（缺失则回退 `TACHIKOMA_MODEL` 或 `MAGPIE_VISION_MODEL`） | `auto/gemini-3.8-flash` |
 
 **抖音同步规则**配置见 `apps/douyin-sync/config/sync_rules.yaml`（收藏夹名称、作者主页、合集专栏白名单）。
 

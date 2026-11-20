@@ -1,6 +1,6 @@
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "pathe";
-import { parse } from "yaml";
+import { parse, parseAllDocuments } from "yaml";
 import { sift, tryit } from "radash";
 import { getTachikomaWorkspacePaths } from "@tachikoma/core";
 import {
@@ -149,7 +149,12 @@ export function loadSyncRulesConfig(customConfigPath?: string): SyncRulesConfig 
     return emptyConfig;
   }
 
-  const [parseErr, parsed] = tryit(() => parse(String(raw)))() as [Error | undefined, Record<string, any>];
+  const [parseErr, parsed] = tryit(() => {
+    const text = String(raw);
+    const docs = parseAllDocuments(text);
+    const validDoc = docs.find((d) => d.contents && d.errors.length === 0) || docs[0];
+    return (validDoc ? validDoc.toJSON() : parse(text)) as Record<string, any>;
+  })() as [Error | undefined, Record<string, any>];
   if (parseErr || !parsed) {
     console.warn(`[DouyinSync] 解析规则配置 YAML 失败: ${targetPath}`, parseErr);
     return emptyConfig;

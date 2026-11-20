@@ -76,6 +76,8 @@ export async function ocrImage(
     "magpie";
   const model =
     options.model ||
+    process.env.TACHIKOMA_VISION_MODEL ||
+    process.env.TACHIKOMA_MODEL ||
     process.env.MAGPIE_VISION_MODEL ||
     process.env.OPENAI_VISION_MODEL ||
     "auto/gemini-3.8-flash";
