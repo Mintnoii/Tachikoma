@@ -5,6 +5,7 @@ export interface WebClipperOptions {
   cdpEndpoint?: string;
   headless?: boolean;
   timeoutMs?: number;
+  enrichImages?: boolean;
   customFetcher?: (url: string) => Promise<{ html: string; finalUrl: string }>;
 }
 

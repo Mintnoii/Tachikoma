@@ -176,12 +176,12 @@ test("Phase 2: Douyin Sync Sub-App Comprehensive Tests", async (t) => {
     const result = await ocrGallery(["https://example.com/slide1.jpg"], {
       baseUrl: "http://127.0.0.1:3425/v1",
       apiKey: "test-magpie-key",
-      model: "auto/gemini-3.8-flash",
+      model: "agy-cli/gemini-4-hydrogen",
       customFetcher: mockFetcher,
     });
     assert.ok(result.includes("第 1 张 / 共 1 张"));
     assert.ok(result.includes("零防御编程范式"));
-    assert.equal(capturedBody.model, "auto/gemini-3.8-flash");
+    assert.equal(capturedBody.model, "agy-cli/gemini-4-hydrogen");
   });
 
   await t.test("Task 2.4: DouyinPipeline end-to-end sandbox run", async () => {

@@ -6,7 +6,7 @@ import { toPosixPath } from "@tachikoma/core";
 export interface MagpieOCROptions {
   baseUrl?: string; // 默认 http://127.0.0.1:3425/v1
   apiKey?: string; // 默认 magpie
-  model?: string; // 默认 auto/gemini-3.8-flash
+  model?: string; // 默认 agy-cli/gemini-4-hydrogen
   timeoutMs?: number;
   customFetcher?: (url: string, init?: RequestInit) => Promise<Response>; // 测试沙盒注入
 }
@@ -80,7 +80,7 @@ export async function ocrImage(
     process.env.TACHIKOMA_MODEL ||
     process.env.MAGPIE_VISION_MODEL ||
     process.env.OPENAI_VISION_MODEL ||
-    "auto/gemini-3.8-flash";
+    "agy-cli/gemini-4-hydrogen";
   const timeoutMs = options.timeoutMs || 60000;
   const activeFetcher: typeof fetch = (options.customFetcher as any) ?? globalThis.fetch;
 
@@ -102,6 +102,7 @@ export async function ocrImage(
       },
     ],
     temperature: 0.1,
+    reasoning_effort: "medium",
   };
 
   const [err, res] = await tryit(activeFetcher)(endpoint, {

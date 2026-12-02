@@ -1,4 +1,10 @@
-import { IngestionResult, persistIngestionResult, loadGhostTombstones, isTombstoneIgnored } from "@tachikoma/core";
+import {
+  IngestionResult,
+  persistIngestionResult,
+  loadGhostTombstones,
+  isTombstoneIgnored,
+  enrichMarkdownImages,
+} from "@tachikoma/core";
 import { sift } from "radash";
 import { fetchHtml } from "./fetcher.js";
 import { purifyArticle } from "./purifier.js";
@@ -33,6 +39,13 @@ export async function clipUrl(
   }
 
   const authorName = purified.byline || purified.siteName || "网络信源";
+
+  let articleContent = purified.content;
+  if (options.enrichImages) {
+    const enrichRes = await enrichMarkdownImages(articleContent);
+    articleContent = enrichRes.enrichedMarkdown;
+  }
+
   const bodyContent = sift([
     `# ${purified.title}`,
     "",
@@ -40,7 +53,7 @@ export async function clipUrl(
     `> 原始链接: ${finalUrl}`,
     purified.siteName ? `> 站点标识: ${purified.siteName}` : null,
     "",
-    purified.content,
+    articleContent,
   ]).join("\n");
 
   const result: IngestionResult = {

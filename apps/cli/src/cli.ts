@@ -1,5 +1,6 @@
 import { Command } from "commander";
-import { resolve } from "pathe";
+import { resolve, join } from "pathe";
+import { existsSync, statSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import pc from "picocolors";
 import { clipUrl } from "@tachikoma/web-clipper";
@@ -23,6 +24,7 @@ import {
   createSpark,
   extractDouyinUrlOrId,
   SparkRecord,
+  enrichMarkdownImages,
 } from "@tachikoma/core";
 import { tryit, sift, unique } from "radash";
 import { registerSparkCommands } from "./sparks-cli.js";
@@ -217,7 +219,9 @@ program
   .argument("<url>", "目标资源 URL")
   .option("-o, --output <dir>", "输出存储目录", "Ghost/_raw")
   .option("--sparks-db <path>", "指定灵感数据库路径")
-  .action(async (url: string, options: { output?: string; sparksDb?: string }) => {
+  .option("--enrich-images", "自动多模态转录图片为 Mermaid/代码块 (默认开启)", true)
+  .option("--no-enrich-images", "跳过图片多模态视觉转录")
+  .action(async (url: string, options: { output?: string; sparksDb?: string; enrichImages?: boolean }) => {
     const paths = getTachikomaWorkspacePaths();
     const outputDir =
       options.output && options.output !== "Ghost/_raw"
@@ -293,13 +297,90 @@ program
       );
     } else {
       console.log(pc.cyan(`[Tachikoma] 开始捕获: ${url} -> ${outputDir}`));
-      const [err, res] = await tryit(clipUrl)(url, { outputDir });
+      const [err, res] = await tryit(clipUrl)(url, {
+        outputDir,
+        enrichImages: options.enrichImages !== false,
+      });
 
       if (err) {
         return reportCliError(`网页捕获失败: ${err.message}`);
       }
       console.log(pc.green(`[Tachikoma] 捕获成功: ${res?.filePath} (SHA256: ${res?.sha256?.slice(0, 8)})`));
     }
+  });
+
+program
+  .command("enrich")
+  .description("对已抓取的 Markdown 文章中的架构图、时序图与代码进行多模态自动转写")
+  .argument("<targetPath>", "目标 Markdown 文件路径或包含文章的目录")
+  .option("-m, --model <name>", "多模态视觉模型名称")
+  .option("--max-images <number>", "每篇文章最大转写图片数", (val) => parseInt(val, 10), 20)
+  .action(async (targetPath: string, options: { model?: string; maxImages?: number }) => {
+    const resolvedTarget = resolve(process.cwd(), targetPath);
+
+    if (!existsSync(resolvedTarget)) {
+      return reportCliError(`目标路径不存在: ${resolvedTarget}`);
+    }
+
+    const stat = statSync(resolvedTarget);
+    const filesToProcess: string[] = [];
+
+    if (stat.isDirectory()) {
+      const entries = readdirSync(resolvedTarget);
+      for (const entry of entries) {
+        if (entry.endsWith(".md") && !entry.startsWith(".")) {
+          filesToProcess.push(join(resolvedTarget, entry));
+        }
+      }
+    } else if (resolvedTarget.endsWith(".md")) {
+      filesToProcess.push(resolvedTarget);
+    } else {
+      return reportCliError(`指定文件必须为 Markdown (.md): ${resolvedTarget}`);
+    }
+
+    if (filesToProcess.length === 0) {
+      console.log(pc.yellow(`[Tachikoma Enrich] 目标目录下未找到任何 Markdown 文章: ${resolvedTarget}`));
+      return;
+    }
+
+    console.log(pc.cyan(`[Tachikoma Enrich] 开始批量多模态图解转写: 共 ${filesToProcess.length} 篇文档`));
+    let totalTranscribed = 0;
+    let totalSkipped = 0;
+
+    for (const filePath of filesToProcess) {
+      const rawContent = readFileSync(filePath, "utf-8");
+      console.log(pc.dim(`  正在处理: ${filePath}`));
+
+      const [err, enrichResult] = await tryit(enrichMarkdownImages)(rawContent, {
+        model: options.model,
+        maxImages: options.maxImages,
+        onProgress: (idx, total, url, status) => {
+          const icon = status === "transcribed" ? "✅" : status === "skipped" ? "⏭️" : "❌";
+          console.log(pc.dim(`    [${idx}/${total}] ${icon} ${status}: ${url.slice(0, 60)}...`));
+        },
+      });
+
+      if (err || !enrichResult) {
+        console.error(pc.red(`    ❌ 转写处理异常: ${err?.message}`));
+        continue;
+      }
+
+      if (enrichResult.transcribedCount > 0) {
+        writeFileSync(filePath, enrichResult.enrichedMarkdown, "utf-8");
+        console.log(
+          pc.green(`    ✨ 成功转写 ${enrichResult.transcribedCount} 张架构图/代码，已原位保存！`)
+        );
+      } else {
+        console.log(pc.dim(`    无新增架构图需要转写 (跳过: ${enrichResult.skippedCount})`));
+      }
+
+      totalTranscribed += enrichResult.transcribedCount;
+      totalSkipped += enrichResult.skippedCount;
+    }
+
+    console.log(
+      pc.green(`\n🎉 [Tachikoma Enrich] 多模态图解转写全部完成！共转写 ${totalTranscribed} 张，跳过 ${totalSkipped} 张。`)
+    );
   });
 
 // 抖音登录态通道子命令体系
