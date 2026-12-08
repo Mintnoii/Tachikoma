@@ -4,6 +4,7 @@ import {
   loadGhostTombstones,
   isTombstoneIgnored,
   enrichMarkdownImages,
+  EnrichImagesResult,
 } from "@tachikoma/core";
 import { sift } from "radash";
 import { fetchHtml } from "./fetcher.js";
@@ -13,11 +14,20 @@ import { WebClipperOptions } from "./types.js";
 /**
  * 纯函数原子管道：剪藏单个网页/推文并落盘至 Ghost/_raw/articles/ (或沙盒目录)
  * 流式处理契约：url -> 墓碑防重校验 -> fetchHtml() -> purifyArticle() -> formatToRFC2026Markdown() -> persistIngestionResult()
+ *
+ * 架构红线（2026-12-08 拍板）：
+ * - _raw 底座 100% 只读不可变，默认只做原样剪藏（原样正文 + 图片链接落盘），不调用 enrichMarkdownImages。
+ * - 仅当调用方显式传入 enrichImages: true 时，才执行多模态识图并随返回值透出 enrichResult，绝不写回 _raw。
  */
 export async function clipUrl(
   url: string,
   options: WebClipperOptions
-): Promise<{ result: IngestionResult; filePath: string; sha256: string }> {
+): Promise<{
+  result: IngestionResult;
+  filePath: string;
+  sha256: string;
+  enrichResult?: EnrichImagesResult;
+}> {
   // 1. 优先校验 Ghost 墓碑账本，已被放弃炼化的内容直接阻断，避免重复抓取
   const tombstones = loadGhostTombstones(options.outputDir);
   if (isTombstoneIgnored({ url }, tombstones)) {
@@ -40,12 +50,6 @@ export async function clipUrl(
 
   const authorName = purified.byline || purified.siteName || "网络信源";
 
-  let articleContent = purified.content;
-  if (options.enrichImages) {
-    const enrichRes = await enrichMarkdownImages(articleContent);
-    articleContent = enrichRes.enrichedMarkdown;
-  }
-
   const bodyContent = sift([
     `# ${purified.title}`,
     "",
@@ -53,7 +57,7 @@ export async function clipUrl(
     `> 原始链接: ${finalUrl}`,
     purified.siteName ? `> 站点标识: ${purified.siteName}` : null,
     "",
-    articleContent,
+    purified.content,
   ]).join("\n");
 
   const result: IngestionResult = {
@@ -79,5 +83,11 @@ export async function clipUrl(
     "articles"
   );
 
-  return { result, filePath, sha256 };
+  // 仅当显式开启识图模式时执行当场视觉分析，结果仅随返回值透出，绝不写回 _raw
+  const enrichResult =
+    options.enrichImages === true
+      ? await enrichMarkdownImages(purified.content, options.enrichOptions)
+      : undefined;
+
+  return { result, filePath, sha256, enrichResult };
 }

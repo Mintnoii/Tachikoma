@@ -24,6 +24,12 @@ test("Phase 4: Tachikoma CLI Interface Tests", async (t) => {
     assert.ok(commands.includes("capture") || commands.includes("ingest"));
     assert.ok(commands.includes("sync"));
     assert.ok(commands.includes("spark"));
+
+    const captureCmd = program.commands.find((c) => c.name() === "capture");
+    assert.ok(captureCmd);
+    const enrichOpt = captureCmd.options.find((o) => o.long === "--enrich-images");
+    assert.ok(enrichOpt, "capture 命令应保留 --enrich-images 显式开关");
+    assert.notEqual(enrichOpt.defaultValue, true, "--enrich-images 默认不能为 true");
   });
 
   await t.test("ingestDouyinToSparks stores single Douyin video into sparks.db without polluting Ghost", async () => {

@@ -1,4 +1,4 @@
-import { MediaType } from "@tachikoma/core";
+import { MediaType, EnrichImagesOptions } from "@tachikoma/core";
 
 export interface WebClipperOptions {
   outputDir: string;
@@ -6,6 +6,7 @@ export interface WebClipperOptions {
   headless?: boolean;
   timeoutMs?: number;
   enrichImages?: boolean;
+  enrichOptions?: EnrichImagesOptions;
   customFetcher?: (url: string) => Promise<{ html: string; finalUrl: string }>;
 }
 

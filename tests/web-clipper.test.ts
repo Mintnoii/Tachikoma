@@ -252,5 +252,100 @@ test("Phase 3: Web Clipper Sub-App Comprehensive Tests", async (t) => {
     }
   );
 
+  await t.test(
+    "Task 3.9: clipUrl defaults to raw-only without calling enrichMarkdownImages and preserves image links",
+    async () => {
+      let visionCalled = false;
+      const html = MOCK_WECHAT_HTML.replace(
+        "攻壳机动队：分布式 Agent 演化体系重构",
+        "攻壳机动队：默认原样剪藏测试"
+      );
+      const mockFetcher = async (url: string) => ({
+        html,
+        finalUrl: url,
+      });
+
+      const { filePath, enrichResult } = await clipUrl(
+        "https://mp.weixin.qq.com/s/sample_raw_default",
+        {
+          outputDir: join(SANDBOX_DIR, "raw-default"),
+          customFetcher: mockFetcher,
+          enrichOptions: {
+            customImageDownloader: async () => {
+              visionCalled = true;
+              return { buffer: Buffer.alloc(4096, 1), mimeType: "image/png" };
+            },
+          },
+        }
+      );
+
+      assert.equal(visionCalled, false, "默认 capture 不应调用识图链路");
+      assert.equal(enrichResult, undefined);
+
+      const parsed = await readMarkdownFile(filePath);
+      assert.ok(
+        parsed.body.includes("https://mmbiz.qpic.cn/mmbiz_png/sample/640?wx_fmt=png"),
+        "落盘文件应保留原始图片链接"
+      );
+      assert.ok(!parsed.body.includes("图解视觉转写"), "落盘文件不应包含识图改写内容");
+    }
+  );
+
+  await t.test(
+    "Task 3.10: clipUrl with explicit enrichImages: true returns enrichResult for on-the-spot analysis without mutating persisted raw file",
+    async () => {
+      const html = MOCK_WECHAT_HTML.replace(
+        "攻壳机动队：分布式 Agent 演化体系重构",
+        "攻壳机动队：显式识图不写回测试"
+      );
+      const mockFetcher = async (url: string) => ({
+        html,
+        finalUrl: url,
+      });
+
+      const { filePath, enrichResult } = await clipUrl(
+        "https://mp.weixin.qq.com/s/sample_explicit_enrich",
+        {
+          outputDir: join(SANDBOX_DIR, "explicit-enrich"),
+          customFetcher: mockFetcher,
+          enrichImages: true,
+          enrichOptions: {
+            customImageDownloader: async () => ({
+              buffer: Buffer.alloc(4096, 1),
+              mimeType: "image/png",
+            }),
+            customFetcher: async () =>
+              ({
+                ok: true,
+                status: 200,
+                json: async () => ({
+                  choices: [
+                    {
+                      message: {
+                        content: "```mermaid\nflowchart TD\nA[Raw] --> B[Analysis]\n```",
+                      },
+                    },
+                  ],
+                }),
+              }) as Response,
+          },
+        }
+      );
+
+      assert.ok(enrichResult, "显式开启 enrichImages 时应返回 enrichResult");
+      assert.equal(enrichResult.transcribedCount, 1);
+      assert.ok(enrichResult.enrichedMarkdown.includes("A[Raw] --> B[Analysis]"));
+
+      // 落盘的原始文件必须 100% 未被识图结果改写
+      const parsed = await readMarkdownFile(filePath);
+      assert.ok(
+        parsed.body.includes("https://mmbiz.qpic.cn/mmbiz_png/sample/640?wx_fmt=png"),
+        "落盘文件仍应保留原始图片链接"
+      );
+      assert.ok(!parsed.body.includes("A[Raw] --> B[Analysis]"), "识图结果绝不能写回落盘文件");
+      assert.ok(!parsed.body.includes("图解视觉转写"), "落盘文件绝不能包含视觉转写标记");
+    }
+  );
+
   await rm(SANDBOX_DIR, { recursive: true, force: true });
 });

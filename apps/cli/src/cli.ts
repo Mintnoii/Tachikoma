@@ -1,5 +1,5 @@
 import { Command } from "commander";
-import { resolve, join } from "pathe";
+import { resolve, join, normalize } from "pathe";
 import { existsSync, statSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import pc from "picocolors";
@@ -219,8 +219,8 @@ program
   .argument("<url>", "目标资源 URL")
   .option("-o, --output <dir>", "输出存储目录", "Ghost/_raw")
   .option("--sparks-db <path>", "指定灵感数据库路径")
-  .option("--enrich-images", "自动多模态转录图片为 Mermaid/代码块 (默认开启)", true)
-  .option("--no-enrich-images", "跳过图片多模态视觉转录")
+  .option("--enrich-images", "显式开启图片多模态识图分析，仅当场输出，绝不写回 _raw（默认关闭）")
+  .option("--no-enrich-images", "跳过图片多模态视觉转录（默认已关闭）")
   .action(async (url: string, options: { output?: string; sparksDb?: string; enrichImages?: boolean }) => {
     const paths = getTachikomaWorkspacePaths();
     const outputDir =
@@ -296,16 +296,25 @@ program
         )
       );
     } else {
+      const enrichImages = Boolean(options.enrichImages);
       console.log(pc.cyan(`[Tachikoma] 开始捕获: ${url} -> ${outputDir}`));
       const [err, res] = await tryit(clipUrl)(url, {
         outputDir,
-        enrichImages: options.enrichImages !== false,
+        enrichImages,
       });
 
       if (err) {
         return reportCliError(`网页捕获失败: ${err.message}`);
       }
       console.log(pc.green(`[Tachikoma] 捕获成功: ${res?.filePath} (SHA256: ${res?.sha256?.slice(0, 8)})`));
+      if (enrichImages && res?.enrichResult) {
+        console.log(
+          pc.cyan(
+            `\n[Tachikoma Vision] 当场识图分析完成 (转写: ${res.enrichResult.transcribedCount}, 跳过: ${res.enrichResult.skippedCount}, 失败: ${res.enrichResult.failedCount})，仅用于当场分析，未写回 _raw：\n`
+          )
+        );
+        console.log(res.enrichResult.enrichedMarkdown);
+      }
     }
   });
 
@@ -366,10 +375,20 @@ program
       }
 
       if (enrichResult.transcribedCount > 0) {
-        writeFileSync(filePath, enrichResult.enrichedMarkdown, "utf-8");
-        console.log(
-          pc.green(`    ✨ 成功转写 ${enrichResult.transcribedCount} 张架构图/代码，已原位保存！`)
-        );
+        const isImmutableRaw = /(^|\/)_raw(\/|$)/i.test(normalize(filePath));
+        if (isImmutableRaw) {
+          console.log(
+            pc.yellow(
+              `    🛡️ _raw 底座只读不可变，已转写 ${enrichResult.transcribedCount} 张架构图/代码，仅当场输出，绝不写回原文件：\n`
+            )
+          );
+          console.log(enrichResult.enrichedMarkdown);
+        } else {
+          writeFileSync(filePath, enrichResult.enrichedMarkdown, "utf-8");
+          console.log(
+            pc.green(`    ✨ 成功转写 ${enrichResult.transcribedCount} 张架构图/代码，已原位保存！`)
+          );
+        }
       } else {
         console.log(pc.dim(`    无新增架构图需要转写 (跳过: ${enrichResult.skippedCount})`));
       }
