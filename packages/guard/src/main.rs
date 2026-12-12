@@ -22,9 +22,29 @@ fn silent(cmd: &mut Command) {
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
-fn get_log_file() -> PathBuf {
+fn get_tachikoma_home() -> PathBuf {
     let home = env::var("USERPROFILE").or_else(|_| env::var("HOME")).unwrap_or_default();
-    Path::new(&home).join(".tachikoma").join("guard.log")
+    Path::new(&home).join(".tachikoma")
+}
+
+fn get_log_file() -> PathBuf {
+    get_tachikoma_home().join("guard.log")
+}
+
+/// 读取 CLI 转录前写入的唤醒标记（Unix 毫秒时间戳），无标记/损坏返回 0
+fn read_wake_millis() -> u128 {
+    let path = get_tachikoma_home().join("asr-wake");
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.trim().parse::<u128>().ok())
+        .unwrap_or(0)
+}
+
+fn now_millis() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
 }
 
 fn log(msg: &str) {
@@ -294,6 +314,51 @@ fn is_in_time_window(current_hour: u32, start: u32, end: u32) -> bool {
     }
 }
 
+/// 按监听端口反查 PID 并终止残留 ASR 实例（stop() 丢失 child 句柄时的兜底）
+/// Windows 用 netstat -ano 解析，零第三方依赖；仅终止本机 127.0.0.1 该端口的监听进程。
+fn terminate_asr_by_port(port: u16) {
+    #[cfg(windows)]
+    {
+        use std::process::Command;
+        let mut cmd = Command::new("netstat");
+        cmd.args(["-ano", "-p", "TCP"]);
+        silent(&mut cmd);
+        let output = match cmd.output() {
+            Ok(o) => o,
+            Err(e) => {
+                log(&format!("netstat 反查 ASR 端口失败: {}", e));
+                return;
+            }
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        let needle = format!("127.0.0.1:{}", port);
+        let mut killed = false;
+        for line in text.lines() {
+            if line.contains("LISTENING") && line.contains(&needle) {
+                if let Some(pid) = line.split_whitespace().last() {
+                    let mut taskkill = Command::new("taskkill");
+                    taskkill.args(["/PID", pid, "/F", "/T"]);
+                    silent(&mut taskkill);
+                    match taskkill.output() {
+                        Ok(o) if o.status.success() => {
+                            log(&format!("已按端口 {} 终止残留 ASR 进程 PID {}", port, pid));
+                            killed = true;
+                        }
+                        _ => log(&format!("终止残留 ASR 进程 PID {} 失败", pid)),
+                    }
+                }
+            }
+        }
+        if !killed {
+            log(&format!("端口 {} 探活为真但 netstat 未定位到 LISTENING PID，跳过兜底", port));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = port;
+    }
+}
+
 fn main() {
     log("Tachikoma Guard 无黑框原生守护进程已启动。");
 
@@ -305,7 +370,18 @@ fn main() {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| Path::new(&home).join("Desktop").join("Ghost").join("_raw"));
 
-    // 时间窗口：默认仅在凌晨 02:00 ~ 08:00 期间运行
+    // ASR 按需策略：CLI 转录前写 ~/.tachikoma/asr-wake 时间戳，守护见新鲜标记拉起，
+    // 空闲超过阈值（默认 5 分钟）自动停服释放显存；彻底废弃固定时间窗口常驻。
+    let idle_secs: u64 = env::var("TACHIKOMA_ASR_IDLE_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(300);
+    let wake_fresh_secs: u64 = env::var("TACHIKOMA_ASR_WAKE_FRESH_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(120);
+
+    // 定时同步窗口：仍按原窗口跑收藏夹同步（同步内部会按需拉起 ASR，不再常驻）
     let window_start: u32 = env::var("TACHIKOMA_SYNC_WINDOW_START")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -314,8 +390,6 @@ fn main() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(8);
-
-    // 轮询间隔：默认 1 小时 (3600 秒)
     let interval_secs: u64 = env::var("TACHIKOMA_SYNC_INTERVAL_SECS")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -324,45 +398,65 @@ fn main() {
     let mut asr = AsrSupervisor::new(&tachikoma_dir);
     let mut last_sync_time: Option<Instant> = None;
     let mut logged_outside = false;
+    let mut last_running = false;
 
     log(&format!(
-        "守护调度策略配置完成：运行窗口 [{:02}:00 ~ {:02}:00)，轮询间隔 {} 秒",
-        window_start, window_end, interval_secs
+        "守护策略配置完成：ASR 按需唤醒（空闲 {} 秒自停，标记新鲜窗 {} 秒）；同步窗口 [{:02}:00 ~ {:02}:00)，间隔 {} 秒",
+        idle_secs, wake_fresh_secs, window_start, window_end, interval_secs
     ));
 
+    // ASR 运行状态以端口探活为准（不依赖本进程 child 句柄，重启后残留实例也能识别）
     loop {
+        // ---- 1. ASR 按需唤醒 / 空闲自停 ----
+        let wake_ms = read_wake_millis();
+        let now = now_millis();
+        let fresh = wake_ms > 0 && now.saturating_sub(wake_ms) < (wake_fresh_secs as u128) * 1000;
+        let idle_too_long = wake_ms > 0 && now.saturating_sub(wake_ms) > (idle_secs as u128) * 1000;
+        let running = asr.healthy();
+
+        if fresh && !running {
+            log("检测到转录唤醒标记，拉起 ASR 服务（按需模式）");
+            asr.ensure();
+        } else if running && (idle_too_long || wake_ms == 0) {
+            log("ASR 服务空闲超时，主动停止释放显存（按需模式）");
+            asr.stop();
+            // stop() 只杀本进程 child；若为外部残留实例（无句柄），按端口兜底终止
+            if asr.healthy() {
+                terminate_asr_by_port(asr.port);
+            }
+        }
+        if running != last_running {
+            log(&format!("ASR 运行状态切换: {} -> {}", last_running, running));
+            last_running = running;
+        }
+
+        // ---- 2. 收藏夹定时同步（保留原窗口调度，与 ASR 生命周期解耦）----
         let current_hour = current_local_hour();
         let in_window = is_in_time_window(current_hour, window_start, window_end);
 
         if in_window {
             logged_outside = false;
-            // 1. 处于 02:00 ~ 08:00 活跃窗口：确保 ASR 服务拉起并健康
-            asr.ensure();
-
-            // 2. 检查是否达到同步间隔（进入窗口立即触发首次，之后每隔 1 小时轮询）
             let should_sync = match last_sync_time {
                 None => true,
                 Some(last) => last.elapsed() >= Duration::from_secs(interval_secs),
             };
-
             if should_sync {
+                log("窗口内触发收藏夹增量同步（ASR 将随同步任务按需唤醒）");
                 run_sync(&tachikoma_dir, &ghost_raw_dir);
                 last_sync_time = Some(Instant::now());
             }
         } else {
-            // 不在窗口期（08:00 ~ 次日 02:00）：休眠节电，关闭 ASR 释放显存/内存
             if !logged_outside {
                 log(&format!(
-                    "当前时间 {:02}:xx 已离开活跃窗口 [{:02}:00 ~ {:02}:00)，自动停止 ASR 服务并进入休眠守候...",
+                    "当前时间 {:02}:xx 已离开同步窗口 [{:02}:00 ~ {:02}:00)，进入守候（ASR 仍按需响应转录）",
                     current_hour, window_start, window_end
                 ));
                 logged_outside = true;
             }
-            asr.stop();
-            last_sync_time = None; // 离开窗口后重置计时器，次日 02:00 准时再次触发
+            last_sync_time = None;
         }
 
-        // 每隔 15 秒轻量探针一次时钟状态
+        // 轻量探针：15 秒一轮，兼顾唤醒响应与低开销
         sleep(Duration::from_secs(15));
     }
 }

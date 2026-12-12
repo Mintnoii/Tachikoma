@@ -16,11 +16,8 @@ max_per_folder: 0
 # 3.1 单批次处理作品数配额上限（0 = 不限制，全部消费）
 batch_size: 0
 
-# 4. 指定作者主页同步规则列表
-authors:
-  - sec_uid: MS4wLjABAAAA_ygszDRK-qMWn_87MWCX19jqvAnt_ODAkUR6UHRB-1Q
-    nickname: 神经元出逃计划
-    max_count: 5
+# 4. 指定作者主页同步规则列表（2026-12-06 按主人拍板清空，停止同步神经元出逃计划）
+authors: []
 
 # 5. 指定合集专栏同步规则列表
 mixes:

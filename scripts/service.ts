@@ -62,7 +62,8 @@ switch (command) {
     console.log(`- 守护进程 (Guard) : ${guard ? `🟢 运行中 (PID: ${guard.pid})` : "⚪ 已停止"}`);
     console.log(`- 语音转录 (Whisper): ${asr ? `🟢 运行中 (PID: ${asr.pid}) [端口 8000]` : "⚪ 已停止"}`);
     console.log(`- 开机自启 (Startup): ${autostart ? "🟢 已启用" : "⚪ 已禁用"}`);
-    console.log(`- 调度策略 (Window) : 🌙 凌晨 02:00 ~ 08:00 (每小时轮询一次)`);
+    console.log(`- 语音转录策略      : ⚡ 按需唤醒（转录前标记触发，空闲 5 分钟自停）`);
+    console.log(`- 收藏夹同步窗口    : 🌙 凌晨 02:00 ~ 08:00 (每小时轮询一次)`);
     console.log("-----------------------------------------\n");
     break;
   }

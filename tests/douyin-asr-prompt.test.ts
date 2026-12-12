@@ -112,6 +112,9 @@ entries:
       const capturedRequests: { url: string; prompt: string | null; model: string | null }[] = [];
 
       const customFetcher = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+        if (url.toString().endsWith("/health")) {
+          return new Response("ok", { status: 200 });
+        }
         const formData = init?.body as FormData;
         capturedRequests.push({
           url: url.toString(),

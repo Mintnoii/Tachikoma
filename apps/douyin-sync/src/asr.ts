@@ -1,7 +1,8 @@
-import { tryit, unique } from "radash";
-import { resolve, basename, dirname } from "pathe";
+import { sleep, tryit, unique } from "radash";
+import { resolve, basename, dirname, join } from "pathe";
 import { fileURLToPath } from "node:url";
-import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import YAML from "yaml";
 import { Static, Type } from "@sinclair/typebox";
 import { resolveWorkspaceRoot } from "@tachikoma/core";
@@ -162,6 +163,8 @@ export const AudioTranscribeOptionsSchema = Type.Object({
   timeoutMs: Type.Optional(Type.Number()),
   prompt: Type.Optional(Type.String()),
   glossaryPath: Type.Optional(Type.String()),
+  wakeTimeoutMs: Type.Optional(Type.Number()),
+  wakePollIntervalMs: Type.Optional(Type.Number()),
   /** 覆盖默认 ffmpeg 转码（测试注入用）：入参原始字节与文件名，返回 WAV 字节 */
   customTranscoder: Type.Optional(Type.Any()),
 });
@@ -171,6 +174,71 @@ export type AudioTranscribeOptions = Static<typeof AudioTranscribeOptionsSchema>
 };
 
 export type AudioTranscriber = (mediaSource: string) => Promise<string | undefined>;
+
+/**
+ * 按需唤醒：本地 ASR 端点转录前打时间戳标记，供 tachikoma-guard 感知并拉起/保活服务。
+ * 远端 OpenAI 兼容端点由对方自管生命周期，不打本地标记。
+ * 标记落在用户目录 ~/.tachikoma/asr-wake，与 guard 守护同根目录。
+ */
+export function touchLocalAsrWake(): void {
+  const wakePath = join(homedir(), ".tachikoma", "asr-wake");
+  const [err] = (() => {
+    try {
+      mkdirSync(dirname(wakePath), { recursive: true });
+      writeFileSync(wakePath, String(Date.now()), "utf-8");
+      return [null] as const;
+    } catch (e) {
+      return [e] as const;
+    }
+  })();
+  if (err) {
+    console.warn("[Tachikoma ASR] 唤醒标记写入失败（不影响转录降级）:", err);
+  }
+}
+
+function parsePositiveMs(raw: string | undefined, fallback: number): number {
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function resolveHealthUrl(baseUrl: string): string {
+  const [err, parsed] = tryit(() => new URL(baseUrl))();
+  if (err || !parsed) {
+    return `${baseUrl}/health`;
+  }
+  return `${parsed.origin}/health`;
+}
+
+async function waitForLocalAsrReady(params: {
+  healthUrl: string;
+  fetcher: (url: string | URL | Request, init?: RequestInit) => Promise<Response>;
+  timeoutMs: number;
+  pollIntervalMs: number;
+}): Promise<void> {
+  const { healthUrl, fetcher, timeoutMs, pollIntervalMs } = params;
+  const deadline = Date.now() + timeoutMs;
+
+  while (true) {
+    const remainingBeforeProbe = deadline - Date.now();
+    const probeTimeoutMs = Math.min(2000, Math.max(200, remainingBeforeProbe));
+    const [probeErr, resp] = await tryit(fetcher)(healthUrl, {
+      method: "GET",
+      signal: AbortSignal.timeout(probeTimeoutMs),
+    });
+
+    if (!probeErr && resp?.ok) {
+      return;
+    }
+
+    const remainingAfterProbe = deadline - Date.now();
+    if (remainingAfterProbe <= 0) {
+      throw new Error(`本地 ASR 唤醒超时（${timeoutMs}ms 内 ${healthUrl} 未就绪）`);
+    }
+
+    await sleep(Math.min(pollIntervalMs, remainingAfterProbe));
+  }
+}
 
 /**
  * 创建基于标准 OpenAI Audio Transcription API (POST /v1/audio/transcriptions) 的纯 TypeScript 原生语音转录器。
@@ -214,9 +282,21 @@ export function createAudioTranscriber(options?: AudioTranscribeOptions): AudioT
   const fetcher = options?.customFetcher ?? fetch;
   const transcode = options?.customTranscoder ?? toWhisperWav;
   const prompt = options?.prompt ?? loadAsrGlossaryPrompt(options?.glossaryPath);
+  const wakeTimeoutMs =
+    options?.wakeTimeoutMs ??
+    parsePositiveMs(process.env.TACHIKOMA_ASR_WAKE_TIMEOUT_MS, 30000);
+  const wakePollIntervalMs =
+    options?.wakePollIntervalMs ??
+    parsePositiveMs(process.env.TACHIKOMA_ASR_WAKE_INTERVAL_MS, 1000);
+
+  const isLocalAsr = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(baseUrl);
+  const healthUrl = resolveHealthUrl(baseUrl);
 
   return async (mediaSource: string): Promise<string | undefined> => {
     if (!mediaSource) return undefined;
+
+    // 本地端点：转录前唤醒守护管理的 whisper-server（远端端点自管生命周期）
+    if (isLocalAsr) touchLocalAsrWake();
 
     const [err, transcript] = await tryit(async () => {
       // 1. 准备音频/视频文件或 URL (区分本地绝对/相对路径与网络 URL)
@@ -253,6 +333,16 @@ export function createAudioTranscriber(options?: AudioTranscribeOptions): AudioT
 
       // 1.5 whisper-server 只吃 WAV：其它格式先本地转 16k 单声道
       const wavBuffer = await transcode(fileBuffer, fileName);
+
+      // 本地端点：等待 guard 拉起 whisper-server 并通过 /health 探活后再发转录请求
+      if (isLocalAsr) {
+        await waitForLocalAsrReady({
+          healthUrl,
+          fetcher,
+          timeoutMs: wakeTimeoutMs,
+          pollIntervalMs: wakePollIntervalMs,
+        });
+      }
 
       // 2. 构造符合 OpenAI Audio Transcription 规范的 Multipart FormData
       const formData = new FormData();
